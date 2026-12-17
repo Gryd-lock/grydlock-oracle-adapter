@@ -3,3 +3,6 @@ docs/
 coverage/
 contract/target/
 contract/test_snapshots/
+tests/integration/fixtures/**/target/
+tests/integration/fixtures/**/test_snapshots/
+.tmp/

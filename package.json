@@ -34,6 +34,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:integration:local": "node scripts/soroban-local.mjs",
     "test:smoke": "node scripts/smoke-test.mjs",
     "size": "node scripts/bundle-size.mjs",
     "sync:fixtures": "node scripts/sync-testkit-fixtures.mjs",
