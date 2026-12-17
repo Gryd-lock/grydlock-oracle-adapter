@@ -636,8 +636,35 @@ the main `ci.yml` pipeline.
 - [x] Define the finality-aware Soroban oracle protocol ([ADR](docs/adr/0001-soroban-oracle-protocol.md)) and scaffold `SorobanOracle` against an injectable `SorobanRpcTransport`
 - [x] Implement a real, network-connected `SorobanRpcTransport` (`StellarRpcTransport`) and verify `SorobanOracle` against a deployed testnet contract
 - [x] Add caching, a timeout and a circuit breaker so a slow or unreachable oracle degrades gracefully instead of stalling the signing flow
+- [x] Add a local Soroban integration harness and CI contract tests (issue #92)
 - [ ] Move grydlock-extension onto `StellarRpcTransport` and the reference contract's interface
 - [ ] Multi-signer admin, batch reads, score provenance events, RPC failover, then a mainnet readiness review (see the open issues)
+
+## Local Soroban integration harness
+
+The fast `npm test` suite uses mocks and never touches a Soroban node. Issue #92 adds a separate
+integration suite for the real `StellarRpcTransport` + `SorobanOracle` boundary:
+
+```bash
+npm run test:integration:local
+```
+
+The harness (`scripts/soroban-local.mjs`) starts an ephemeral
+[`stellar/quickstart`](https://github.com/stellar/quickstart) container on `127.0.0.1` (port 8123,
+or `SOROBAN_LOCAL_PORT`), waits for the local Stellar RPC to report healthy, builds and deploys the
+reference contract in `contract/` plus a deliberately malformed `get_score` fixture
+(`tests/integration/fixtures/malformed-oracle/`), seeds the reference contract from
+`src/fixtures/testkit/scores.json`, runs `tests/integration/` against the local RPC, captures
+quickstart logs to `.tmp/soroban-local/`, and always removes the container. No external network is
+used by the tests themselves.
+
+Requirements on the machine running it: Docker with a reachable daemon, the Stellar CLI (`stellar`)
+with Rust and the `wasm32v1-none` target. The suite is a required job in
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) (`soroban-integration`, Node 20 baseline).
+It covers seeded account/asset scores, invalid destinations, unknown destinations, a malformed
+contract response and RPC failures (unreachable port and HTTP 503). To run the tests against an
+already-managed local stack, use `npm run test:integration` with `SOROBAN_LOCAL_RPC_URL`,
+`SOROBAN_LOCAL_CONTRACT_ID` and `SOROBAN_LOCAL_MALFORMED_CONTRACT_ID` set.
 
 ## Why This Matters for Gryd Lock
 

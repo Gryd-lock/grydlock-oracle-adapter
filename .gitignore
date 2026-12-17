@@ -14,3 +14,6 @@ reports/
 *.log
 .DS_Store
 drift-report.md
+.tmp/
+tests/integration/fixtures/**/target/
+tests/integration/fixtures/**/test_snapshots/

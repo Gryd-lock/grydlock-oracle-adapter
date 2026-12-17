@@ -1,0 +1,24 @@
+[package]
+name = "malformed-oracle"
+version = "0.1.0"
+edition = "2021"
+description = "Deliberately malformed get_score fixture for the local Soroban integration harness."
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = "29.0.1"
+
+[profile.release]
+opt-level = "z"
+overflow-checks = true
+debug = 0
+strip = "symbols"
+debug-assertions = false
+panic = "abort"
+codegen-units = 1
+lto = true

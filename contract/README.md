@@ -66,3 +66,9 @@ node scripts/deploy-testnet-contract.mjs --contract-id C…   # re-seed an exist
 The script uses (and if needed creates and friendbot-funds) the Stellar CLI identity
 `grydlock-testnet-admin`. That identity becomes the contract admin. Only someone who holds its
 secret key can update scores, so to hand over control run `set_admin`.
+
+## Local integration harness
+
+`npm run test:integration:local` (from the repo root) deploys this contract to an ephemeral local
+`stellar/quickstart` network and runs the adapter's integration suite against it. See the
+"Local Soroban integration harness" section of the root README for requirements and details.
