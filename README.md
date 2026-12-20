@@ -326,8 +326,10 @@ actually ship" summary.
 
 - A reference contract implementing the protocol (`contract/`), deployed to testnet.
 - Tests: `tests/SorobanOracle.test.ts` (fake transport), `tests/StellarRpcTransport.test.ts`
-  (fake RPC client, real XDR), and `tests/SorobanOracle.testnet.test.ts` (live testnet, opt-in
-  with `GRYDLOCK_LIVE_TESTNET=1`, run nightly in CI).
+  (fake RPC client, real XDR), `tests/integration/SorobanOracle.integration.test.ts` (local
+  HTTP Soroban RPC integration harness, see [Local Soroban integration harness](#local-soroban-integration-harness)),
+  and `tests/SorobanOracle.testnet.test.ts` (live testnet, opt-in with `GRYDLOCK_LIVE_TESTNET=1`,
+  run nightly in CI).
 
 **Not implemented yet:**
 
@@ -627,6 +629,35 @@ rather than gating every PR, since a full mutation run is slower than the rest o
 Revisit this once `SorobanOracle` and the resilience features land and there's a meaningfully
 larger surface — at that point, consider setting `thresholds.break` and/or moving the check into
 the main `ci.yml` pipeline.
+
+## Local Soroban integration harness
+
+`tests/integration/` ships a self-contained Soroban integration suite (issue #92) that
+exercises the adapter's real `get_score` boundary — HTTP + XDR serialization against a Soroban
+RPC-shaped endpoint — with no external network access:
+
+- **`riskOracleFixture.ts`** — a representative risk-oracle contract fixture built on the same
+  vendored `grydlock-testkit` scores `StubOracle` uses, so the harness stays in lockstep with
+  the real contract's `get_score(Target) -> (Score, LedgerStamp, u32)` interface and the
+  adapter's `Target` encoding.
+- **`sorobanRpcHarness.ts`** — starts a local Soroban RPC fixture server bound to `127.0.0.1`
+  that emulates `getNetwork` and `simulateTransaction`, returning XDR-encoded protocol tuples
+  for scored, unscored, pending, and malformed responses. Behavior knobs let tests simulate
+  slow responses and HTTP failures.
+- **`SorobanOracle.integration.test.ts`** — drives `createSorobanOracle` end to end through
+  `StellarRpcTransport` and covers valid scores, invalid destinations, unknown destinations,
+  malformed responses, RPC failures, and timeouts.
+
+Run the suite on its own (as CI does, in the required `integration` job):
+
+```bash
+npm run test:integration
+```
+
+The suite is kept separate from the fast unit tests (`npm test`), which still exclude
+`tests/integration/`. Because the fixture server is fully in-process and binds to loopback,
+startup and teardown are deterministic across repeated CI runs, and failures surface as normal
+vitest diagnostics.
 
 ## Roadmap
 
