@@ -1,6 +1,6 @@
 import http, { type Server } from 'node:http';
 import { nativeToScVal } from '@stellar/stellar-sdk';
-import { RiskOracleFixtureContract, extractInvocation } from './riskOracleFixture';
+import { RiskOracleFixtureContract, encodeReturnValue, extractInvocation } from './riskOracleFixture';
 
 /**
  * Per-server behavior knobs used to drive the failure-mode tests. Each knob
@@ -9,14 +9,19 @@ import { RiskOracleFixtureContract, extractInvocation } from './riskOracleFixtur
 export interface SorobanRpcServerBehavior {
   /**
    * Destinations for which `get_score` should succeed but return a malformed
-   * (non-numeric) return value.
+   * (not a `(Score, LedgerStamp, u32)` tuple) return value.
    */
   malformedDestinations?: ReadonlySet<string>;
   /**
-   * Destinations for which `get_score` should simulate a contract revert
-   * (unknown destination), overriding any fixture score.
+   * Destinations for which `get_score` should simulate a contract revert,
+   * overriding any fixture score.
    */
   revertDestinations?: ReadonlySet<string>;
+  /**
+   * Destinations for which `get_score` should return `Score::Pending`,
+   * overriding any fixture score.
+   */
+  pendingDestinations?: ReadonlySet<string>;
   /** Delay every `simulateTransaction` response by this many milliseconds. */
   delayMs?: number;
   /** When set, `simulateTransaction` responds with this HTTP status. */
@@ -34,8 +39,10 @@ export interface SorobanRpcServerHandle {
   close(): Promise<void>;
 }
 
+const NETWORK_PASSPHRASE = 'Test SDF Network ; September 2015';
 const LEDGER_ID = '0'.repeat(64);
-const LEDGER_SEQUENCE = 1;
+const RESULT_LEDGER_SEQUENCE = 100;
+const LATEST_LEDGER_SEQUENCE = 110;
 
 function jsonResponse(res: http.ServerResponse, id: number, result: unknown, status = 200): void {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -53,16 +60,23 @@ function jsonRpcError(res: http.ServerResponse, id: number, message: string, sta
   );
 }
 
+/** Recovers the adapter's canonical destination string from a `Target` arg. */
+function destinationOf(target: unknown): string | undefined {
+  if (!Array.isArray(target)) return undefined;
+  if (target[0] === 'Address' && typeof target[1] === 'string') return target[1];
+  if (target[0] === 'Asset' && typeof target[1] === 'string' && typeof target[2] === 'string') {
+    return `${target[1]}:${target[2]}`;
+  }
+  return undefined;
+}
+
 /**
  * Starts a local, self-contained Soroban RPC fixture server bound to
  * `127.0.0.1`. It emulates just enough of the Soroban RPC surface the
- * adapter's client uses (`simulateTransaction`, `getHealth`) against a
+ * adapter's live `StellarRpcTransport` uses (`getNetwork`,
+ * `simulateTransaction`, `getHealth`) against a
  * {@link RiskOracleFixtureContract}, so integration tests exercise the real
  * HTTP + XDR boundary with no external network access.
- *
- * The simulated network is always "healthy" and never advances: every
- * `simulateTransaction` reports the same latest ledger, which keeps repeated
- * CI runs deterministic.
  */
 export async function startSorobanRpcServer(
   contract: RiskOracleFixtureContract,
@@ -103,10 +117,18 @@ export async function startSorobanRpcServer(
       return;
     }
 
+    if (parsed.method === 'getNetwork') {
+      jsonResponse(res, id, {
+        passphrase: NETWORK_PASSPHRASE,
+        protocolVersion: 23,
+      });
+      return;
+    }
+
     if (parsed.method === 'getHealth') {
       jsonResponse(res, id, {
         status: 'healthy',
-        latestLedger: LEDGER_SEQUENCE,
+        latestLedger: LATEST_LEDGER_SEQUENCE,
         ledgerRetentionWindow: 10,
         oldestLedger: 1,
       });
@@ -138,20 +160,20 @@ export async function startSorobanRpcServer(
       if (functionName !== 'get_score') {
         jsonResponse(res, id, {
           id: LEDGER_ID,
-          latestLedger: LEDGER_SEQUENCE,
+          latestLedger: LATEST_LEDGER_SEQUENCE,
           events: [],
           error: `HostError: unknown function ${functionName}`,
         });
         return;
       }
 
-      const destination = typeof args[0] === 'string' ? args[0] : undefined;
+      const destination = destinationOf(args[0]);
       if (destination === undefined) {
         jsonResponse(res, id, {
           id: LEDGER_ID,
-          latestLedger: LEDGER_SEQUENCE,
+          latestLedger: LATEST_LEDGER_SEQUENCE,
           events: [],
-          error: 'HostError: get_score expects a string destination',
+          error: 'HostError: get_score expects a Target argument',
         });
         return;
       }
@@ -159,50 +181,28 @@ export async function startSorobanRpcServer(
       if (behavior.revertDestinations?.has(destination)) {
         jsonResponse(res, id, {
           id: LEDGER_ID,
-          latestLedger: LEDGER_SEQUENCE,
+          latestLedger: LATEST_LEDGER_SEQUENCE,
           events: [],
-          error: `HostError: destination not recognized: ${destination}`,
+          error: `HostError: Error(Contract, #1) destination not recognized: ${destination}`,
         });
         return;
       }
 
-      if (behavior.malformedDestinations?.has(destination)) {
-        jsonResponse(res, id, {
-          id: LEDGER_ID,
-          latestLedger: LEDGER_SEQUENCE,
-          events: [],
-          results: [
-            {
-              auth: [],
-              xdr: nativeToScVal('not-a-number').toXDR('base64'),
-            },
-          ],
-          cost: { cpuInsns: '1000000', memBytes: '1000' },
-          transactionData: '',
-          minResourceFee: '0',
-        });
-        return;
-      }
-
-      const score = contract.getScore(destination);
-      if (score === undefined) {
-        jsonResponse(res, id, {
-          id: LEDGER_ID,
-          latestLedger: LEDGER_SEQUENCE,
-          events: [],
-          error: `HostError: destination not recognized: ${destination}`,
-        });
-        return;
-      }
+      const xdrValue = behavior.malformedDestinations?.has(destination)
+        ? nativeToScVal('not-a-tuple', { type: 'string' }).toXDR('base64')
+        : encodeReturnValue(contract.getScore(destination), {
+            sequence: RESULT_LEDGER_SEQUENCE,
+            pending: behavior.pendingDestinations?.has(destination),
+          });
 
       jsonResponse(res, id, {
         id: LEDGER_ID,
-        latestLedger: LEDGER_SEQUENCE,
+        latestLedger: LATEST_LEDGER_SEQUENCE,
         events: [],
         results: [
           {
             auth: [],
-            xdr: nativeToScVal(score, { type: 'u32' }).toXDR('base64'),
+            xdr: xdrValue,
           },
         ],
         cost: { cpuInsns: '1000000', memBytes: '1000' },

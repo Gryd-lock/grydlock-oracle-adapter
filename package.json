@@ -1,6 +1,6 @@
 {
   "name": "grydlock-oracle-adapter",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "description": "Read-client that fetches a 0-100 risk score for a Stellar address or asset from an on-chain risk oracle.",
   "license": "MIT",
   "private": true,
@@ -34,8 +34,10 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "test:smoke": "node scripts/smoke-test.mjs",
     "size": "node scripts/bundle-size.mjs",
+    "sync:fixtures": "node scripts/sync-testkit-fixtures.mjs",
     "generate:fixtures": "node scripts/generate-fixture-text.mjs",
     "docs": "typedoc",
     "docs:check": "typedoc --emit none",

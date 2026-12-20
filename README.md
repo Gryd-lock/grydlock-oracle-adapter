@@ -12,7 +12,48 @@ Read-client that fetches a 0–100 risk score for a Stellar address or asset fro
 
 `grydlock-oracle-adapter` is the closest thing Gryd Lock has to a backend — but it runs no server. It is a small, read-only client: given a destination, it calls a Soroban smart contract, reads a score, and returns it. Nothing more.
 
-> **Status:** `StubOracle` is implemented and returns scores from the vendored `grydlock-testkit` fixtures. A live oracle connection is **not yet wired.**
+### Quick start: read a live testnet score
+
+```ts
+import { createSorobanOracle, GRYDLOCK_TESTNET, OracleError } from 'grydlock-oracle-adapter';
+
+const oracle = createSorobanOracle({ ...GRYDLOCK_TESTNET, environment: 'development' });
+
+try {
+  const r = await oracle.getScoreDetailed(
+    'GD7XPB2A7CG5Z4ICV24B3LXCRHAEJRFEK4OEW3ZIOQAPJOHAXBB7QHGE',
+  );
+  console.log(
+    `score ${r.score} (${r.cacheStatus}) from ${r.contractId} @ ledger ${r.ledgerSequence}`,
+  );
+} catch (e) {
+  console.log(e instanceof OracleError ? `no score: ${e.code}` : e); // never a fake 0
+}
+// → score 92 (live) from CA42XDMAPI3QXA4XP6HEBPWD3IHZQ3YJB4MABSURASGGOVYU5QCWSC2M @ ledger 5635427
+```
+
+This makes a real, read-only Soroban RPC `simulateTransaction` call against the reference
+contract on testnet. Nothing is signed or paid for. Destinations the contract has no score for
+throw `UnrecognizedDestinationError`, and RPC trouble throws `OracleUnavailableError` or
+`OracleTimeoutError`. None of these failures turns into a number.
+
+**Testnet contract:** `CA42XDMAPI3QXA4XP6HEBPWD3IHZQ3YJB4MABSURASGGOVYU5QCWSC2M`
+([stellar.expert](https://stellar.expert/explorer/testnet/contract/CA42XDMAPI3QXA4XP6HEBPWD3IHZQ3YJB4MABSURASGGOVYU5QCWSC2M)),
+seeded with the 12 entries in grydlock-testkit's `scores.json`. Source, interface and deploy
+instructions: [`contract/README.md`](contract/README.md). Deployment record:
+[`contract/deployments/testnet.json`](contract/deployments/testnet.json).
+
+## Status
+
+| Piece                                                                                                       | State                                                                                                                                                                              |
+| ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SorobanOracle` + `StellarRpcTransport` (live `@stellar/stellar-sdk` RPC client)                            | **Working on testnet.** Unit-tested against a fake RPC client, and checked nightly against the deployed contract ([`testnet-nightly.yml`](.github/workflows/testnet-nightly.yml)). |
+| Reference Soroban contract (`contract/`)                                                                    | **Deployed to testnet**, with 13 Rust unit tests. Single admin and hand-curated scores, so it is a test fixture on-chain, not a scoring system.                                    |
+| `StubOracle`                                                                                                | Working. Offline, fixture-backed, development only. Returns `0` for unknown destinations.                                                                                          |
+| Cache / timeout / circuit breaker middleware                                                                | Working. Used by grydlock-extension.                                                                                                                                               |
+| `FallbackOracle`, `RiskOracleAggregator`, `BatchRiskOracle`, `CoalescingOracle`, provenance, `RiskDecision` | **Experimental.** Exported and tested, but nothing consumes them yet, and they may change in a minor release.                                                                      |
+| Mainnet                                                                                                     | **Not supported.** No mainnet contract exists, scoring is not decentralised, and there is no multi-endpoint failover. See the open issues.                                         |
+| grydlock-extension                                                                                          | Ships its own copy of a live transport (with a different, older wire assumption). Switching it to `StellarRpcTransport` is tracked as an issue.                                    |
 
 ### The Problem
 
@@ -53,8 +94,9 @@ stays complete as the public surface grows.
 - **`StubOracle`** — lookup-table score source backed by vendored `grydlock-testkit` fixtures, for local development and the `grydlock-testkit` evaluation; no network calls
 - **`ProvenanceOracle`** — wraps any `RiskOracle` and emits a structured provenance record (source, timestamp, cache status, latency) for every score, via an injectable `Logger`
 - **`Logger` interface** — minimal structured logging seam (`debug`/`info`/`warn`/`error`) with a no-op default; the library never writes to the console on its own
-- **`SorobanOracle`** — calls `get_score()` on the on-chain risk oracle contract via Soroban RPC and returns the result; verified against a local Soroban RPC integration harness in CI (#92)
-- **Fallback** _(planned)_ — a slow or unreachable oracle degrades gracefully instead of stalling the signing flow
+- **`SorobanOracle` + `StellarRpcTransport`**: a finality-aware client for the `get_score()` protocol in the [ADR](docs/adr/0001-soroban-oracle-protocol.md), with a live `@stellar/stellar-sdk` RPC transport. `createSorobanOracle()` wires the two together.
+- **Reference contract** (`contract/`): a minimal admin-curated Soroban registry, deployed to testnet
+- **Resilience middleware**: `withCache`, `withTimeout` and `CircuitBreakerOracle`, so a slow or unreachable oracle degrades instead of stalling the signing flow
 
 <!-- TODO: expand this list as real implementation features land -->
 
@@ -70,27 +112,31 @@ graph TB
         IFACE[RiskOracle interface]
         STUB[StubOracle]
         SOROBAN[SorobanOracle]
+        TRANSPORT[StellarRpcTransport - rpc.Server simulateTransaction]
     end
 
-    subgraph Chain["Stellar Network"]
-        CONTRACT[On-chain Risk Oracle Contract]
+    subgraph Chain["Stellar Testnet"]
+        CONTRACT[grydlock-risk-oracle contract - CA42XD...SC2M]
     end
 
     UI -->|getScore destination| IFACE
     IFACE --> STUB
-    IFACE -.->|not yet wired| SOROBAN
-    SOROBAN -.->|get_score| CONTRACT
+    IFACE --> SOROBAN
+    SOROBAN --> TRANSPORT
+    TRANSPORT -->|get_score, read-only simulation| CONTRACT
 ```
 
 ### Core Components
 
-| Component                 | Role                                                                                           | Status              |
-| ------------------------- | ---------------------------------------------------------------------------------------------- | ------------------- |
-| `src/RiskOracle.ts`       | Defines the `getScore(destination)` contract and the `ScoredResult` metadata types             | Implemented         |
-| `src/StubOracle.ts`       | Lookup-table score source, backed by vendored `grydlock-testkit` fixtures                      | Implemented, tested |
-| `src/ProvenanceOracle.ts` | Decorator that logs a structured provenance record for every score                             | Implemented, tested |
-| `src/Logger.ts`           | Injectable structured `Logger` interface with a no-op default                                  | Implemented         |
-| `src/SorobanOracle.ts`    | Live client against the on-chain oracle contract; verified against a local Soroban RPC harness | Implemented, tested |
+| Component                    | Role                                                                                                                                | Status                                           |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `src/RiskOracle.ts`          | Defines the `getScore(destination)` contract and the `ScoredResult` metadata types                                                  | Implemented                                      |
+| `src/StubOracle.ts`          | Lookup-table score source, backed by vendored `grydlock-testkit` fixtures                                                           | Implemented, tested                              |
+| `src/ProvenanceOracle.ts`    | Decorator that logs a structured provenance record for every score                                                                  | Implemented, tested                              |
+| `src/Logger.ts`              | Injectable structured `Logger` interface with a no-op default                                                                       | Implemented                                      |
+| `src/SorobanOracle.ts`       | Finality-aware client against the injectable `SorobanRpcTransport` seam (protocol: [ADR](docs/adr/0001-soroban-oracle-protocol.md)) | Implemented, tested                              |
+| `src/StellarRpcTransport.ts` | Live `SorobanRpcTransport`: `rpc.Server` + `simulateTransaction` against `get_score`                                                | Implemented, tested; verified nightly on testnet |
+| `contract/`                  | Reference Soroban risk-oracle contract (Rust, soroban-sdk)                                                                          | Deployed to testnet                              |
 
 `src/fixtures/testkit/` is a vendored, point-in-time copy of `grydlock-testkit`'s
 `destinations.json` and `scores.json` — not a live sync. If the testkit fixtures change, re-copy
@@ -144,17 +190,16 @@ testkit fixtures is checked before it can reach either.
 The adapter exposes one job: turn a destination into a score.
 
 ```ts
-// illustrative — not yet implemented
 interface RiskOracle {
   // Returns a risk score 0–100 for a Stellar address or asset.
   getScore(destination: string): Promise<number>;
 }
 ```
 
-The extension depends on this shape and nothing beneath it. Two implementations are planned:
+The extension depends on this shape and nothing beneath it. Two implementations exist:
 
 - **StubOracle** — returns a score from the vendored `grydlock-testkit` fixture lookup table (falling back to a default for unrecognized destinations). Used for development and for the `grydlock-testkit` evaluation. No network.
-- **SorobanOracle** — calls `get_score()` on the on-chain risk oracle contract via Soroban RPC and returns the result. Wired to a live testnet contract in a later phase.
+- **SorobanOracle** — validates a request, calls `get_score()` on the configured Soroban contract through an injectable `SorobanRpcTransport`, and defensively decodes the response against a versioned protocol schema before returning a score — see [SorobanOracle](#sorobanoracle) below. This package does not yet ship a real, network-connected `SorobanRpcTransport`, so `SorobanOracle` cannot talk to a live contract today.
 
 ### Destination validation
 
@@ -243,14 +288,120 @@ A disputed Critical-tier warning that traces to `source: "StubOracle"` or
 `cacheStatus: "cache-stale"` is a very different bug than one backed by a live on-chain read —
 the provenance record makes that distinction visible after the fact.
 
+## SorobanOracle
+
+`SorobanOracle` (`src/SorobanOracle.ts`) implements `RiskOracle` + `DetailedRiskOracle` +
+`CancellableRiskOracle` against the finality-aware Soroban contract protocol defined in
+[`docs/adr/0001-soroban-oracle-protocol.md`](docs/adr/0001-soroban-oracle-protocol.md). Read that
+ADR for the full design; this section is a pointer to it plus the practical "what does this PR
+actually ship" summary.
+
+**What's implemented:**
+
+- The protocol itself — contract method, destination encoding, response schema, absence
+  semantics, score range, interface-version checking, and a finality policy that distinguishes
+  "live/verified," "insufficiently final" (rejected), and "stale" (returned but downgraded)
+  results — all defined and runtime-validated in `src/fixtures/soroban/`.
+- Every failure mode as a distinct typed error in `src/OracleError.ts`
+  (`UnsupportedInterfaceVersionError`, `WrongNetworkError`, `WrongContractError`,
+  `MalformedOracleResponseError`, `InsufficientFinalityError`, `ScoreNotYetComputedError`, plus
+  reuse of the existing `UnrecognizedDestinationError`). None of them are a numeric score — this
+  is the direct fix for `StubOracle`'s `DEFAULT_SCORE = 0` fallback, which is correct for a dev
+  stub but must never appear on a production oracle's "I don't know" path.
+- `SorobanOracle` itself, implemented against an injectable `SorobanRpcTransport` interface.
+- `StellarRpcTransport`, the live implementation. It builds a `get_score` invocation, runs it
+  through `rpc.Server.simulateTransaction` with a null source account (no signing, no fees),
+  decodes the `(Score, LedgerStamp, u32)` return value, and maps every failure to an
+  `OracleError`:
+
+  | Failure                                                            | Error                                                     |
+  | ------------------------------------------------------------------ | --------------------------------------------------------- |
+  | RPC unreachable, HTTP/JSON-RPC error, archived entry               | `OracleUnavailableError`                                  |
+  | `requestBudgetMs` elapsed                                          | `OracleTimeoutError`                                      |
+  | `AbortSignal` fired                                                | `OracleCancelledError`                                    |
+  | RPC node is on a different network than configured                 | `WrongNetworkError` (checked before simulating)           |
+  | No contract at `contractId`                                        | `ContractIncompatibilityError`, code `CONTRACT_NOT_FOUND` |
+  | No `get_score`, or argument shape rejected                         | `ContractIncompatibilityError`                            |
+  | Return value isn't `(Score, LedgerStamp, u32)` or fails the schema | `MalformedOracleResponseError`                            |
+
+- A reference contract implementing the protocol (`contract/`), deployed to testnet.
+- Tests: `tests/SorobanOracle.test.ts` (fake transport), `tests/StellarRpcTransport.test.ts`
+  (fake RPC client, real XDR), `tests/integration/SorobanOracle.integration.test.ts` (local
+  HTTP Soroban RPC integration harness, see [Local Soroban integration harness](#local-soroban-integration-harness)),
+  and `tests/SorobanOracle.testnet.test.ts` (live testnet, opt-in with `GRYDLOCK_LIVE_TESTNET=1`,
+  run nightly in CI).
+
+**Not implemented yet:**
+
+- Failover or consistency checks across multiple RPC endpoints. `createSorobanOracle` takes one
+  `rpcUrl`.
+- A mainnet deployment, or any contract with decentralised or audited scoring.
+- Cancelling the underlying HTTP request on timeout or abort. `rpc.Server` has no per-call
+  `AbortSignal`, so the transport stops waiting straight away and discards the late response.
+
+**Configuration** (`SorobanOracleConfig`, validated eagerly and synchronously — a bad config
+throws at construction time, not on the first call):
+
+```ts
+import {
+  SorobanOracle,
+  SorobanOracleConfig,
+  SorobanRpcTransport,
+  StellarRpcTransport,
+} from 'grydlock-oracle-adapter';
+
+// createSorobanOracle() does all of this for you. This is the long form.
+
+const config: SorobanOracleConfig = {
+  environment: 'production', // 'production' | 'staging' | 'development' | 'test' — required, no default
+  networkPassphrase: 'Public Global Stellar Network ; September 2015',
+  rpcEndpoints: ['https://mainnet.sorobanrpc.com'], // non-empty, well-formed http(s) URLs
+  contractId: 'C...', // must decode as a valid Soroban contract address
+  supportedInterfaceVersionRange: { min: 1, max: 1 },
+  finalityPolicy: { minConfirmations: 2, maxResultAgeMs: 30_000 },
+  requestBudgetMs: 5_000,
+};
+
+const transport: SorobanRpcTransport = new StellarRpcTransport({
+  rpcUrl: config.rpcEndpoints[0],
+  contractId: config.contractId,
+  networkPassphrase: config.networkPassphrase,
+});
+
+const oracle = new SorobanOracle(config, transport);
+const score = await oracle.getScore('G...'); // throws rather than returning 0 for "I don't know"
+```
+
+If `environment` is `'production'`, the constructor **refuses** a transport whose `transportKind`
+is `'fixture'` — a mechanical guard, not a convention, against a fixture/stub source ever backing
+a production code path.
+
 ## How the Extension Uses It
 
 ```ts
-// illustrative
-const oracle = new StubOracle(); // swap for SorobanOracle later
-const score = await oracle.getScore(dest); // 0–100
+import {
+  CircuitBreakerOracle,
+  compose,
+  createSorobanOracle,
+  withCache,
+  withTimeout,
+  GRYDLOCK_TESTNET,
+} from 'grydlock-oracle-adapter';
+
+const live = createSorobanOracle({ ...GRYDLOCK_TESTNET, environment: 'production' });
+const oracle = compose(withCache({ ttlMs: 60_000 }))(
+  new CircuitBreakerOracle(withTimeout({ timeoutMs: 3_000 })(live), {
+    failureThreshold: 3,
+    cooldownWindow: 30_000,
+  }),
+);
+const score = await oracle.getScore(dest); // 0–100, or a typed OracleError
 showWarning(score); // extension maps score → tier
 ```
+
+The extension's `src/adapter/oracleAdapter.ts` already uses this cache → breaker → timeout
+order. It still constructs its own transport, and moving it to `StellarRpcTransport` is an open
+issue.
 
 ## Repository Structure
 
@@ -258,6 +409,7 @@ showWarning(score); // extension maps score → tier
 grydlock-oracle-adapter/
 │
 ├── README.md                         ← This file
+├── docs/adr/0001-soroban-oracle-protocol.md ← ADR: the Soroban protocol SorobanOracle targets
 ├── package.json                      ← Package manifest and npm scripts
 ├── tsconfig.json                     ← TypeScript compiler config (strict mode)
 ├── eslint.config.mjs                 ← ESLint flat config
@@ -268,21 +420,26 @@ grydlock-oracle-adapter/
 │
 ├── .husky/commit-msg                 ← Local commit-msg hook, runs commitlint
 ├── .github/workflows/ci.yml          ← CI: typecheck, lint, format check, test, bundle size, build, smoke tests, commitlint
+├── .github/workflows/contract.yml    ← CI for contract/: fmt, clippy, cargo test, wasm build
+├── .github/workflows/testnet-nightly.yml ← Nightly live-testnet suite; files an issue on failure
+│
+├── contract/                         ← Reference Soroban risk-oracle contract (Rust) — see contract/README.md
+│   ├── src/lib.rs                     ← get_score / set_score / set_pending / clear_score / set_admin + events
+│   ├── src/test.rs                    ← Unit tests (auth, range, absence semantics, events)
+│   └── deployments/testnet.json       ← Deployed contract id, wasm hash, admin, seeded scores
 │
 ├── scripts/
+│   ├── deploy-testnet-contract.mjs    ← Build, deploy and seed the contract on testnet (Stellar CLI)
 │   ├── bundle-size.mjs                ← esbuild-based bundle-size budget + tree-shaking check
 │   └── generate-fixture-text.mjs      ← Emits *.text.ts raw-text modules from the vendored *.json
 │
 ├── src/
 │   ├── RiskOracle.ts                  ← Interface definition + ScoredResult metadata types
-│   ├── AllDetailed.ts                 ← Type-level check: every tier in a chain is DetailedRiskOracle
 │   ├── StubOracle.ts                  ← Lookup-table implementation, backed by fixtures/
-│   ├── DefaultOracle.ts               ← Oracle that always returns a fixed configured score
 │   ├── CoalescingOracle.ts            ← De-duplicates concurrent getScore calls per destination
 │   ├── ProvenanceOracle.ts            ← Decorator emitting a provenance record per score
 │   ├── CircuitBreakerOracle.ts        ← Trips on repeated infrastructure failures, sheds load while open
 │   ├── FallbackOracle.ts              ← Bandit-routed tier chain with graceful degradation
-│   ├── TypedFallbackOracle.ts         ← Typed constructor wrapper around FallbackOracle
 │   ├── FallbackObserver.ts            ← Observer interface for fallback-chain degradation events
 │   ├── RiskOracleAggregator.ts        ← Weighted-median aggregation across multiple oracle sources
 │   ├── OracleMiddleware.ts            ← Middleware type + compose() for chaining oracle decorators
@@ -291,10 +448,11 @@ grydlock-oracle-adapter/
 │   ├── StrKeyCodec.ts                 ← From-scratch Stellar strkey codec (base32 + CRC16-XModem)
 │   ├── DestinationValidator.ts        ← Destination grammar: G/M/C/L addresses + SEP-11 assets
 │   ├── Logger.ts                      ← Injectable structured Logger interface, no-op default
-│   ├── SorobanOracle.ts               ← Live oracle client (planned, not yet in src/)
+│   ├── SorobanOracle.ts               ← Finality-aware protocol client (see docs/adr/0001-...)
+│   ├── StellarRpcTransport.ts         ← Live SorobanRpcTransport: rpc.Server + simulateTransaction
+│   ├── createSorobanOracle.ts         ← createSorobanOracle() factory + GRYDLOCK_TESTNET target
 │   ├── middleware/
 │   │   ├── withCache.ts               ← Cost/confidence-aware cache with stale-while-revalidate
-│   │   ├── withRateLimit.ts           ← Token-bucket rate limiting, optional cross-tab broadcast
 │   │   ├── withTimeout.ts             ← Per-call timeout budget
 │   │   └── withProvenance.ts          ← Middleware form of ProvenanceOracle
 │   ├── fixtures/testkit/
@@ -305,6 +463,10 @@ grydlock-oracle-adapter/
 │   │   ├── jsonScanner.ts             ← Hand-rolled incremental JSON tokenizer + position tracking
 │   │   ├── schema.ts                  ← Runtime shape validation (object-based + incremental) for both files
 │   │   └── index.ts                   ← Validates + exports the fixtures once, at module load
+│   ├── fixtures/soroban/
+│   │   ├── protocol.ts                ← Versioned protocol descriptor (contract method, version range, absence variants), validated at module load
+│   │   ├── schema.ts                  ← SorobanScoreRequest/SorobanRawResponse types + decodeSorobanRawResponse validator
+│   │   └── index.ts                   ← Barrel export for this protocol's types/validators
 │   └── index.ts                       ← Barrel export — the package's public API surface
 │
 └── tests/
@@ -315,7 +477,11 @@ grydlock-oracle-adapter/
     ├── fixtureSchema.incremental.test.ts ← Incremental parser parity + position assertions
     ├── fixtureText.sync.test.ts       ← Fails if a generated *.text.ts drifts from its source .json
     ├── benchmarks/fixtureStreaming.budget.test.ts ← Enforced latency/memory budgets at 50k entries
-    └── ProvenanceOracle.test.ts       ← provenance record shape, pass-through, and error-path tests
+    ├── ProvenanceOracle.test.ts       ← provenance record shape, pass-through, and error-path tests
+    ├── SorobanOracle.test.ts          ← protocol/finality/error-mapping/cancellation tests against a fake transport
+    ├── StellarRpcTransport.test.ts    ← live transport against a fake RPC client: encoding, decoding, error mapping
+    ├── SorobanOracle.testnet.test.ts  ← live-testnet suite against the deployed contract; opt in with GRYDLOCK_LIVE_TESTNET=1
+    └── support/FakeSorobanRpcTransport.ts ← deterministic in-memory SorobanRpcTransport fake used by the above
 ```
 
 ## Quick Start
@@ -346,11 +512,12 @@ const oracle = new CoalescingOracle(new StubOracle(), logger);
 const score = await oracle.getScore('GAJLLIIPHII6OCG4KQJIGPCHVN6DNCRBXHX6DEUTPE7MQ6OONAYBRLET'); // 95, labelled "malicious" in grydlock-testkit
 ```
 
-The imports above come from the package entry point (`src/index.ts`), which also
-exports the other oracle implementations (`DefaultOracle`, `CircuitBreakerOracle`,
-`FallbackOracle`, `RiskOracleAggregator`), the error taxonomy (`OracleError` and its
-subclasses), and the `withCache` / `withTimeout` / `withProvenance` / `withRateLimit`
-middleware.
+The imports above come from the package entry point (`src/index.ts`). It is split into a
+**stable** section (the live Soroban client, `StubOracle`, `compose` / `withCache` /
+`withTimeout` / `CircuitBreakerOracle`, the error taxonomy, destination validation) and an
+**experimental** section (`FallbackOracle`, `RiskOracleAggregator`, `BatchRiskOracle`,
+`CoalescingOracle`, provenance and the `RiskDecision` contract). Experimental exports are
+tagged `@experimental` in the API reference and may change in a minor release.
 
 ### Composing cross-cutting concerns
 
@@ -371,16 +538,16 @@ const oracle = compose(
 
 The recommended production order puts `withCache` outermost (so hits skip every other
 concern), `withProvenance` next (so the provenance record reflects cached serves),
-then `withRateLimit`, with `withTimeout` innermost directly around the raw oracle so
+with `withTimeout` innermost directly around the raw oracle so
 each underlying attempt gets its own budget. `compose`'s result type reflects exactly
 which layers preserve or add `getScoreDetailed`.
 
 ## Tech Stack
 
-- **TypeScript**
-- **Soroban SDK** — reading the on-chain score
-- **Stellar SDK (JS)** — address / asset handling
-- **Stellar Testnet** — all development
+- **TypeScript** with `@stellar/stellar-sdk` (`rpc.Server`, XDR): the client
+- **Rust** with `soroban-sdk` 29: the reference contract
+- **Stellar CLI**: contract build and deploy
+- **Stellar Testnet**: all development
 
 ## Testing
 
@@ -469,15 +636,17 @@ the main `ci.yml` pipeline.
 exercises the adapter's real `get_score` boundary — HTTP + XDR serialization against a Soroban
 RPC-shaped endpoint — with no external network access:
 
-- **`riskOracleFixture.ts`** — a representative risk-oracle contract fixture (`get_score(string)
--> u32`) backed by the same vendored `grydlock-testkit` scores `StubOracle` uses, so the
-  harness stays in lockstep with the real contract's expected shape.
+- **`riskOracleFixture.ts`** — a representative risk-oracle contract fixture built on the same
+  vendored `grydlock-testkit` scores `StubOracle` uses, so the harness stays in lockstep with
+  the real contract's `get_score(Target) -> (Score, LedgerStamp, u32)` interface and the
+  adapter's `Target` encoding.
 - **`sorobanRpcHarness.ts`** — starts a local Soroban RPC fixture server bound to `127.0.0.1`
-  that emulates `simulateTransaction`/`getHealth` and "loads" the fixture contract automatically.
-  Behavior knobs let tests simulate contract reverts, malformed return values, slow responses,
-  and HTTP failures.
-- **`SorobanOracle.integration.test.ts`** — covers valid scores, invalid destinations,
-  unknown destinations, malformed responses, RPC failures, and timeouts.
+  that emulates `getNetwork` and `simulateTransaction`, returning XDR-encoded protocol tuples
+  for scored, unscored, pending, and malformed responses. Behavior knobs let tests simulate
+  slow responses and HTTP failures.
+- **`SorobanOracle.integration.test.ts`** — drives `createSorobanOracle` end to end through
+  `StellarRpcTransport` and covers valid scores, invalid destinations, unknown destinations,
+  malformed responses, RPC failures, and timeouts.
 
 Run the suite on its own (as CI does, in the required `integration` job):
 
@@ -494,10 +663,12 @@ vitest diagnostics.
 
 - [x] Define the `RiskOracle` interface and ship `StubOracle`
 - [x] Back `StubOracle` with vendored `grydlock-testkit` fixtures instead of a hardcoded table
-- [x] Implement `SorobanOracle` and verify it against a local Soroban RPC integration harness + CI contract tests (#92)
 - [ ] Wire `StubOracle` into the extension and confirm the query path end to end on testnet
-- [ ] Point `SorobanOracle` at a live oracle contract on testnet
-- [ ] Add caching and a timeout / fallback so a slow or unreachable oracle degrades gracefully instead of stalling the signing flow
+- [x] Define the finality-aware Soroban oracle protocol ([ADR](docs/adr/0001-soroban-oracle-protocol.md)) and scaffold `SorobanOracle` against an injectable `SorobanRpcTransport`
+- [x] Implement a real, network-connected `SorobanRpcTransport` (`StellarRpcTransport`) and verify `SorobanOracle` against a deployed testnet contract
+- [x] Add caching, a timeout and a circuit breaker so a slow or unreachable oracle degrades gracefully instead of stalling the signing flow
+- [ ] Move grydlock-extension onto `StellarRpcTransport` and the reference contract's interface
+- [ ] Multi-signer admin, batch reads, score provenance events, RPC failover, then a mainnet readiness review (see the open issues)
 
 ## Why This Matters for Gryd Lock
 
@@ -508,8 +679,8 @@ vitest diagnostics.
 ## Dependencies
 
 - TypeScript ^6.0.3, Vitest ^4.1.10, ESLint ^10.6.0 + typescript-eslint ^8.63.0, Prettier ^3.9.4 — see `package.json` for the full, pinned list
-- `@stellar/stellar-sdk` — used by `src/SorobanOracle.ts` to build and simulate `get_score` calls against a Soroban RPC endpoint, and by `tests/StrKeyCodec.differential.test.ts` as a reference oracle to fuzz-test `src/StrKeyCodec.ts` against (destination validation itself is a from-scratch, dependency-free reimplementation — see that file's doc comment).
-- `package.json`'s `overrides.axios` pins `axios` to `^1.18.1`: `@stellar/stellar-sdk` (every release from 15.0.1 through the current 16.0.1) pins an exact, older `axios` version that falls in several since-patched advisories' vulnerable ranges (all fixed in `axios@1.18.0`). Now that `SorobanOracle` calls into the SDK's HTTP layer, this override ensures the patched `axios` is actually used at runtime; keep it until the SDK bumps its own `axios` pin upstream.
+- `@stellar/stellar-sdk`: used by `src/StellarRpcTransport.ts` (`rpc.Server`, transaction building, XDR). Only modules that import the live client pull it in: `StubOracle`-only bundles stay SDK-free, which `npm run size` checks. The build keeps it external. Destination validation is still a from-scratch, dependency-free reimplementation (`src/StrKeyCodec.ts`), which `tests/StrKeyCodec.differential.test.ts` fuzzes against the SDK's `StrKey`.
+- `package.json`'s `overrides.axios` pins `axios` to `^1.18.1`. `@stellar/stellar-sdk` (every release from 15.0.1 through the current 16.0.1) pins an exact, older `axios` that falls in several since-patched advisories' vulnerable ranges, all fixed in `axios@1.18.0`. The SDK's default entry point uses its `fetch` HTTP client, not axios, so the override is defence in depth. Remove it once the SDK bumps its own pin upstream.
 
 ## License
 
@@ -604,12 +775,12 @@ Commits history above — there is no manual version bump.
 
 Gryd Lock is split across four repos in the `Gryd-lock` GitHub org:
 
-| Repo                                                                    | Role                                                                                                                                                                       | Has code?                                                                                             |
-| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| [`grydlock-research`](https://github.com/Gryd-lock/grydlock-research)   | Design study: threat model, system design, warning-tier thresholds, evaluation methodology. The reasoning the other three repos implement.                                 | No — design docs only                                                                                 |
-| [`grydlock-extension`](https://github.com/Gryd-lock/grydlock-extension) | Browser extension. Intercepts a wallet's signing flow (Freighter first), decodes the pending transaction, asks the oracle adapter for a score, and shows a tiered warning. | Yes — early build: Freighter intercept, XDR decode, and warning popup implemented                     |
-| **`grydlock-oracle-adapter`** _(this repo)_                             | Read-only client. Exposes `RiskOracle.getScore(destination)` to the extension; backed by `StubOracle` today, `SorobanOracle` later.                                        | Yes — `RiskOracle` + `StubOracle` implemented and tested                                              |
-| [`grydlock-testkit`](https://github.com/Gryd-lock/grydlock-testkit)     | Testnet fixtures and stub scores used to evaluate the extension + adapter together.                                                                                        | Yes — labelled destinations, stub scores, and sample XDRs implemented, with a fixture validator in CI |
+| Repo                                                                    | Role                                                                                                                                                                       | Has code?                                                                                                                                                                |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`grydlock-research`](https://github.com/Gryd-lock/grydlock-research)   | Design study: threat model, system design, warning-tier thresholds, evaluation methodology. The reasoning the other three repos implement.                                 | No — design docs only                                                                                                                                                    |
+| [`grydlock-extension`](https://github.com/Gryd-lock/grydlock-extension) | Browser extension. Intercepts a wallet's signing flow (Freighter first), decodes the pending transaction, asks the oracle adapter for a score, and shows a tiered warning. | Yes — early build: Freighter intercept, XDR decode, and warning popup implemented                                                                                        |
+| **`grydlock-oracle-adapter`** _(this repo)_                             | Read-only client. Exposes `RiskOracle.getScore(destination)` to the extension; backed by `StubOracle` today, `SorobanOracle` once a live transport exists.                 | Yes — `RiskOracle` + `StubOracle` implemented and tested; `SorobanOracle` protocol + scaffolding implemented and tested against a fake transport (no live transport yet) |
+| [`grydlock-testkit`](https://github.com/Gryd-lock/grydlock-testkit)     | Testnet fixtures and stub scores used to evaluate the extension + adapter together.                                                                                        | Yes — labelled destinations, stub scores, and sample XDRs implemented, with a fixture validator in CI                                                                    |
 
 ### How a signing flow moves through them
 
@@ -705,16 +876,25 @@ _Part of the Gryd Lock project. Interface defined, live oracle not yet wired._
 
 ## Oracle Error Types
 
-| Error                        | Code                     | Meaning                                               | Typical Cause                          |
-| ---------------------------- | ------------------------ | ----------------------------------------------------- | -------------------------------------- |
-| OracleUnavailableError       | ORACLE_UNAVAILABLE       | The oracle could not be reached.                      | Network outage, RPC unavailable        |
-| OracleTimeoutError           | ORACLE_TIMEOUT           | The oracle request timed out.                         | Slow network or unresponsive RPC       |
-| InvalidDestinationError      | INVALID_DESTINATION      | The supplied Stellar destination is invalid.          | Malformed address or asset identifier  |
-| UnrecognizedDestinationError | UNRECOGNIZED_DESTINATION | The destination is valid but not recognized.          | Destination not present in oracle data |
-| ContractIncompatibilityError | CONTRACT_INCOMPATIBILITY | The adapter is incompatible with the oracle contract. | ABI/version mismatch                   |
+| Error                            | Code                          | Meaning                                                                                                                        | Typical Cause                                                    |
+| -------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| OracleUnavailableError           | ORACLE_UNAVAILABLE            | The oracle could not be reached.                                                                                               | Network outage, RPC unavailable                                  |
+| OracleTimeoutError               | ORACLE_TIMEOUT                | The oracle request timed out.                                                                                                  | Slow network or unresponsive RPC                                 |
+| OracleCancelledError             | ORACLE_CANCELLED              | The request was cancelled via an `AbortSignal`.                                                                                | Caller (or middleware) aborted the request                       |
+| InvalidDestinationError          | INVALID_DESTINATION           | The supplied Stellar destination is invalid.                                                                                   | Malformed address or asset identifier                            |
+| UnrecognizedDestinationError     | UNRECOGNIZED_DESTINATION      | The destination is valid but not recognized.                                                                                   | Destination not present in oracle data                           |
+| ContractIncompatibilityError     | CONTRACT_INCOMPATIBILITY      | The adapter is incompatible with the oracle contract.                                                                          | ABI/version mismatch                                             |
+| UnsupportedInterfaceVersionError | UNSUPPORTED_INTERFACE_VERSION | (`SorobanOracle`) Contract's reported interface version is out of range. `instanceof ContractIncompatibilityError` also holds. | Contract upgraded/downgraded past this adapter's supported range |
+| WrongNetworkError                | WRONG_NETWORK                 | (`SorobanOracle`) Response reported a different network passphrase.                                                            | Misconfigured RPC endpoint or contract id                        |
+| WrongContractError               | WRONG_CONTRACT                | (`SorobanOracle`) Response reported a different contract id.                                                                   | Misconfigured contract id                                        |
+| MalformedOracleResponseError     | MALFORMED_ORACLE_RESPONSE     | (`SorobanOracle`) Response failed protocol schema validation.                                                                  | Transport/contract bug                                           |
+| InsufficientFinalityError        | INSUFFICIENT_FINALITY         | (`SorobanOracle`) Result hasn't reached the configured finality policy.                                                        | Read too soon after the ledger closed                            |
+| ScoreNotYetComputedError         | SCORE_NOT_YET_COMPUTED        | (`SorobanOracle`) Destination is tracked but scoring is still pending.                                                         | Destination recently seen, not yet scored                        |
+| QuorumNotMetError                | QUORUM_NOT_MET                | Fewer than the required quorum of sources answered.                                                                            | Aggregator sources failed/timed out                              |
 
-All of the above (plus the base `OracleError` and `QuorumNotMetError`) are exported from the
-package entry point (`src/index.ts`). Prefer `instanceof` or the `code` field over parsing
-error messages.
+All of the above (plus the base `OracleError`) are exported from the package entry point
+(`src/index.ts`). Prefer `instanceof` or the `code` field over parsing error messages. See
+[`docs/adr/0001-soroban-oracle-protocol.md`](docs/adr/0001-soroban-oracle-protocol.md) for what
+distinguishes the `SorobanOracle`-specific errors above from one another.
 
 </div>

@@ -1,18 +1,22 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Keypair } from '@stellar/stellar-sdk';
-import { SorobanOracle, SOROBAN_SOURCE } from '../../src/SorobanOracle';
-import { scores } from '../../src/fixtures/testkit';
 import {
-  ContractIncompatibilityError,
+  GRYDLOCK_TESTNET,
   InvalidDestinationError,
+  MalformedOracleResponseError,
   OracleTimeoutError,
   OracleUnavailableError,
+  ScoreNotYetComputedError,
+  SorobanOracle,
   UnrecognizedDestinationError,
-} from '../../src/OracleError';
+  createSorobanOracle,
+} from '../../src';
+import { scores } from '../../src/fixtures/testkit';
 import { createRiskOracleFixture } from './riskOracleFixture';
 import { SorobanRpcServerHandle, startSorobanRpcServer } from './sorobanRpcHarness';
 
-const CONTRACT_ID = 'CA3D5KRYM6CB7OWQ6TWYRR3Z4T7GNZLKERYNZGGA5SOAOPIFY6YQGAXE';
+const TESTNET_PASSPHRASE = GRYDLOCK_TESTNET.networkPassphrase;
+const CONTRACT_ID = GRYDLOCK_TESTNET.contractId;
 
 function pickKnownDestination(): { destination: string; score: number } {
   const destination = Object.keys(scores)[0];
@@ -29,6 +33,18 @@ function makeUnknownDestination(): string {
   }
 }
 
+function createOracle(rpcUrl: string, requestBudgetMs = 5_000): SorobanOracle {
+  return createSorobanOracle({
+    environment: 'test',
+    networkPassphrase: TESTNET_PASSPHRASE,
+    rpcUrl,
+    contractId: CONTRACT_ID,
+    allowHttp: true,
+    requestBudgetMs,
+    finalityPolicy: { minConfirmations: 1, maxResultAgeMs: 60_000 },
+  });
+}
+
 describe('SorobanOracle integration harness', () => {
   let server: SorobanRpcServerHandle;
   let oracle: SorobanOracle;
@@ -37,7 +53,7 @@ describe('SorobanOracle integration harness', () => {
   beforeAll(async () => {
     known = pickKnownDestination();
     server = await startSorobanRpcServer(createRiskOracleFixture(scores));
-    oracle = new SorobanOracle({ rpcUrl: server.url, contractId: CONTRACT_ID });
+    oracle = createOracle(server.url);
   });
 
   afterAll(async () => {
@@ -59,8 +75,13 @@ describe('SorobanOracle integration harness', () => {
     const before = Date.now();
     const result = await oracle.getScoreDetailed(known.destination);
     expect(result.score).toBe(known.score);
-    expect(result.source).toBe(SOROBAN_SOURCE);
+    expect(result.source).toBe('SorobanOracle');
     expect(result.cacheStatus).toBe('live');
+    expect(result.networkPassphrase).toBe(TESTNET_PASSPHRASE);
+    expect(result.contractId).toBe(CONTRACT_ID);
+    expect(result.interfaceVersion).toBe(1);
+    expect(result.ledgerSequence).toBe(100);
+    expect(result.observedConfirmations).toBe(10);
     expect(result.timestamp).toBeGreaterThanOrEqual(before);
     expect(result.timestamp).toBeLessThanOrEqual(Date.now());
   });
@@ -81,22 +102,33 @@ describe('SorobanOracle integration harness', () => {
     await expect(oracle.getScore(unknown)).rejects.toBeInstanceOf(UnrecognizedDestinationError);
   });
 
-  it('throws UnrecognizedDestinationError when the contract reverts', async () => {
+  it('throws ScoreNotYetComputedError when the contract reports a pending score', async () => {
+    server.behavior.pendingDestinations = new Set([known.destination]);
+    try {
+      await expect(oracle.getScore(known.destination)).rejects.toBeInstanceOf(
+        ScoreNotYetComputedError,
+      );
+    } finally {
+      server.behavior.pendingDestinations = undefined;
+    }
+  });
+
+  it('throws OracleUnavailableError when get_score reverts during simulation', async () => {
     server.behavior.revertDestinations = new Set([known.destination]);
     try {
       await expect(oracle.getScore(known.destination)).rejects.toBeInstanceOf(
-        UnrecognizedDestinationError,
+        OracleUnavailableError,
       );
     } finally {
       server.behavior.revertDestinations = undefined;
     }
   });
 
-  it('throws ContractIncompatibilityError for a malformed return value', async () => {
+  it('throws MalformedOracleResponseError for a malformed return value', async () => {
     server.behavior.malformedDestinations = new Set([known.destination]);
     try {
       await expect(oracle.getScore(known.destination)).rejects.toBeInstanceOf(
-        ContractIncompatibilityError,
+        MalformedOracleResponseError,
       );
     } finally {
       server.behavior.malformedDestinations = undefined;
@@ -108,7 +140,7 @@ describe('SorobanOracle integration harness', () => {
     const url = dead.url;
     await dead.close();
 
-    const orphan = new SorobanOracle({ rpcUrl: url, contractId: CONTRACT_ID });
+    const orphan = createOracle(url, 1_500);
     await expect(orphan.getScore(known.destination)).rejects.toBeInstanceOf(OracleUnavailableError);
   });
 
@@ -125,11 +157,7 @@ describe('SorobanOracle integration harness', () => {
 
   it('throws OracleTimeoutError when the RPC is too slow', async () => {
     server.behavior.delayMs = 300;
-    const slow = new SorobanOracle({
-      rpcUrl: server.url,
-      contractId: CONTRACT_ID,
-      timeoutMs: 50,
-    });
+    const slow = createOracle(server.url, 50);
     try {
       await expect(slow.getScore(known.destination)).rejects.toBeInstanceOf(OracleTimeoutError);
     } finally {

@@ -58,10 +58,44 @@ const CHECKS = [
     // (all oracle implementations, error taxonomy, and the cache/timeout/
     // provenance/rate-limit middleware), so the "everything" pattern bundles
     // those modules too. Measured ~30.2 KB minified at the time of the raise.
-    budgetBytes: 40 * KB,
+    //
+    // Raised from 40 KB in #109: the barrel now also exports the
+    // SorobanOracle protocol scaffold (src/SorobanOracle.ts and the
+    // src/fixtures/soroban/* schema/protocol modules). Measured ~45.3 KB
+    // minified at the time of the raise.
+    //
+    // Raised from 40 KB in #110: the barrel now also exports the
+    // evidence-bearing RiskDecision contract (src/RiskDecision.ts,
+    // src/RequestContext.ts, src/validateRiskDecision.ts,
+    // src/RiskDecisionProvenance.ts) and the fail-closed legacy numeric
+    // adapter (src/legacy/numericAdapter.ts). Measured ~42.7 KB minified at
+    // the time of the raise.
+    //
+    // Both raises land together here: with the Soroban scaffold and the
+    // RiskDecision contract both in the barrel, measured ~53.6 KB minified.
+    //
+    // Raised to 58 KB for the live StellarRpcTransport + createSorobanOracle,
+    // partly offset by removing withRateLimit, typedFallbackOracle/AllDetailed
+    // and DefaultOracle (measured ~55.7 KB minified, SDK external).
+    budgetBytes: 58 * KB,
     allowedInputs: null, // the whole package — no allowlist to enforce
   },
+  {
+    name: 'live Soroban client',
+    entry: `export { createSorobanOracle, GRYDLOCK_TESTNET } from './src/index.ts';`,
+    // SorobanOracle + StellarRpcTransport and what they validate with.
+    // @stellar/stellar-sdk is external (see EXTERNAL below), so this measures
+    // only this package's own code on top of the SDK the consumer installs.
+    budgetBytes: 30 * KB,
+    allowedInputs: null,
+  },
 ];
+
+// Runtime dependencies are not this package's bytes: scripts/build.mjs keeps
+// them external too, and the consumer's bundler resolves (and dedupes) them.
+// Without this, the first src/ module to import @stellar/stellar-sdk
+// (StellarRpcTransport) would add ~300 KB of SDK to every measurement.
+const EXTERNAL = ['@stellar/stellar-sdk'];
 
 async function measure(check) {
   const result = await build({
@@ -77,6 +111,7 @@ async function measure(check) {
     platform: 'browser',
     target: 'es2020',
     write: false,
+    external: EXTERNAL,
     metafile: true,
     outfile: 'bundle.js',
     logLevel: 'silent',
