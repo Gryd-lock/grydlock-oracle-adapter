@@ -417,7 +417,7 @@ grydlock-oracle-adapter/
 ├── stryker.config.json               ← Mutation testing config (src/ tree)
 │
 ├── .husky/commit-msg                 ← Local commit-msg hook, runs commitlint
-├── .github/workflows/ci.yml          ← CI: typecheck, lint, format check, test, bundle size, build, smoke tests, commitlint
+├── .github/workflows/ci.yml          ← CI: typecheck, lint, format check, test, size, build, smoke tests, docs, commitlint, supply-chain
 ├── .github/workflows/contract.yml    ← CI for contract/: fmt, clippy, cargo test, wasm build
 ├── .github/workflows/testnet-nightly.yml ← Nightly live-testnet suite; files an issue on failure
 │
@@ -429,6 +429,7 @@ grydlock-oracle-adapter/
 ├── scripts/
 │   ├── deploy-testnet-contract.mjs    ← Build, deploy and seed the contract on testnet (Stellar CLI)
 │   ├── bundle-size.mjs                ← esbuild-based bundle-size budget + tree-shaking check
+│   ├── check-cross-repo-sync.mjs      ← Cross-repo contract-drift check (run via npm run sync:check)
 │   └── generate-fixture-text.mjs      ← Emits *.text.ts raw-text modules from the vendored *.json
 │
 ├── src/
@@ -576,7 +577,7 @@ representative import patterns:
 | Import pattern                   | Current size (minified)  | Budget |
 | -------------------------------- | ------------------------ | ------ |
 | `import { StubOracle }` only     | ~9.6 KB (~3.9 KB gzip)   | 10 KB  |
-| Full barrel (`export * from ..`) | ~30.2 KB (~10.9 KB gzip) | 40 KB  |
+| Full barrel (`export * from ..`) | ~55.7 KB (~20.1 KB gzip) | 58 KB  |
 
 Two things fail the check:
 
