@@ -30,13 +30,21 @@ jobs:
       - run: npm ci
       # Fails if any exported symbol is missing a doc comment (treatWarningsAsErrors).
       - run: npm run docs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: api-reference
+          path: docs
+          if-no-files-found: error
       - uses: actions/configure-pages@v5
+        if: github.event.repository.has_pages == true
       - uses: actions/upload-pages-artifact@v3
+        if: github.event.repository.has_pages == true
         with:
           path: docs
 
   deploy:
     needs: build
+    if: github.event.repository.has_pages == true
     runs-on: ubuntu-latest
     environment:
       name: github-pages

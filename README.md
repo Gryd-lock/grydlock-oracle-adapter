@@ -4,7 +4,7 @@
 [![Soroban Smart Contracts](https://img.shields.io/badge/Smart%20Contracts-Soroban-purple)](https://soroban.stellar.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Status: In Development](https://img.shields.io/badge/status-in%20development-yellow)](#roadmap)
-[![API Reference](https://img.shields.io/badge/docs-API%20reference-blue)](https://gryd-lock.github.io/grydlock-oracle-adapter/)
+[![API Reference](https://img.shields.io/badge/docs-API%20reference-blue)](#documentation)
 
 Read-client that fetches a 0–100 risk score for a Stellar address or asset from an on-chain risk oracle, and exposes it to the Gryd Lock extension behind a stable interface.
 
@@ -75,10 +75,7 @@ At a high level, it does one thing, deliberately narrowly scoped:
 
 ## Documentation
 
-Full API reference is generated from the source JSDoc with [TypeDoc](https://typedoc.org/) and
-published to GitHub Pages on every push to `main`:
-
-**📖 [gryd-lock.github.io/grydlock-oracle-adapter](https://gryd-lock.github.io/grydlock-oracle-adapter/)**
+The [Docs workflow](https://github.com/Gryd-lock/grydlock-oracle-adapter/actions/workflows/docs.yml) generates the API reference with TypeDoc on every push to main. Download the **api-reference** artifact from a successful run and open `index.html`. The workflow also publishes to Pages when the repository has Pages enabled for GitHub Actions.
 
 To build the reference locally:
 
