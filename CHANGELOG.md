@@ -1,3 +1,15 @@
+# [2.1.0](https://github.com/Gryd-lock/grydlock-oracle-adapter/compare/v2.0.0...v2.1.0) (2026-12-29)
+
+
+### Bug Fixes
+
+* verify missing Soroban instances when RPC omits diagnostics ([ed04c32](https://github.com/Gryd-lock/grydlock-oracle-adapter/commit/ed04c327fc352b05cda73811fb2b27490f1041db))
+
+
+### Features
+
+* expand testnet registry to 73 records and verify admin and score provenance ([c233e76](https://github.com/Gryd-lock/grydlock-oracle-adapter/commit/c233e768feb5082cc70d4c52248f3f8bffcd2db6))
+
 # [2.0.0](https://github.com/Gryd-lock/grydlock-oracle-adapter/compare/v1.3.0...v2.0.0) (2026-11-09)
 
 
