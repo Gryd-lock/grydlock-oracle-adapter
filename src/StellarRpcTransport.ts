@@ -43,7 +43,7 @@ export interface StellarRpcClient {
     passphrase: string;
   }>;
   /** Optional instance check when the RPC omits host diagnostics. */
-  getLedgerEntries?: Pick<rpc.Server, 'getLedgerEntries'>['getLedgerEntries'];
+  getLedgerEntries?(...keys: xdr.LedgerKey[]): Promise<rpc.Api.GetLedgerEntriesResponse>;
   /** Simulates `tx` (a read-only `get_score` call) without submitting it. */
   simulateTransaction(tx: Transaction): Promise<rpc.Api.SimulateTransactionResponse>;
 }
