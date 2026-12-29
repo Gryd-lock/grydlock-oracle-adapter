@@ -191,6 +191,23 @@ describe('StellarRpcTransport', () => {
     expect((error as ContractIncompatibilityError).code).toBe('CONTRACT_NOT_FOUND');
   });
 
+  it.each([
+    [110, false, 'CONTRACT_NOT_FOUND'],
+    [109, false, 'CONTRACT_INCOMPATIBILITY'],
+    [110, true, 'CONTRACT_INCOMPATIBILITY'],
+  ] as const)(
+    'checks abbreviated storage errors at ledger %i (exists=%s)',
+    async (latestLedger, exists, code) => {
+      const client = Object.assign(
+        new FakeClient(async () => simError('HostError: Error(Storage, MissingValue)')),
+        {
+          getLedgerEntries: async () => ({ latestLedger, entries: exists ? [{}] : [] }),
+        },
+      );
+      await expect(oracle(client).getScore(ACCOUNT)).rejects.toMatchObject({ code });
+    },
+  );
+
   it('maps a missing function to ContractIncompatibilityError', async () => {
     const client = new FakeClient(async () =>
       simError(

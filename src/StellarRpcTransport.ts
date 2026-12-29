@@ -42,6 +42,8 @@ export interface StellarRpcClient {
     /** The node's network passphrase. */
     passphrase: string;
   }>;
+  /** Optional instance check when the RPC omits host diagnostics. */
+  getLedgerEntries?: Pick<rpc.Server, 'getLedgerEntries'>['getLedgerEntries'];
   /** Simulates `tx` (a read-only `get_score` call) without submitting it. */
   simulateTransaction(tx: Transaction): Promise<rpc.Api.SimulateTransactionResponse>;
 }
@@ -160,7 +162,21 @@ export class StellarRpcTransport implements SorobanRpcTransport {
     const simulation = await this.client.simulateTransaction(tx);
 
     if (rpc.Api.isSimulationError(simulation)) {
-      throw simulationError(simulation.error, this.options.contractId, destination);
+      // MissingValue can also refer to application storage. Only report
+      // CONTRACT_NOT_FOUND with evidence that the instance itself is absent.
+      let missing = false;
+      if (
+        simulation.error.trim() === 'HostError: Error(Storage, MissingValue)' &&
+        this.client.getLedgerEntries
+      ) {
+        try {
+          const state = await this.client.getLedgerEntries(this.contract.getFootprint());
+          missing = state.latestLedger >= simulation.latestLedger && state.entries.length === 0;
+        } catch {
+          // Preserve the original simulation error if the diagnostic read failed.
+        }
+      }
+      throw simulationError(simulation.error, this.options.contractId, destination, missing);
     }
     if (rpc.Api.isSimulationRestore(simulation)) {
       throw new OracleUnavailableError(
@@ -292,9 +308,14 @@ function toRawResponse(
 const INCOMPATIBLE =
   /Error\((?:Storage|WasmVm|Value|Object), (?:MissingValue|InvalidAction|UnexpectedType|InvalidInput)\)/;
 
-function simulationError(message: string, contractId: string, destination: string): OracleError {
+function simulationError(
+  message: string,
+  contractId: string,
+  destination: string,
+  missing: boolean,
+): OracleError {
   const summary = message.split('\n')[0];
-  if (/non-existing value for contract instance/.test(message)) {
+  if (missing || /non-existing value for contract instance/.test(message)) {
     return new ContractIncompatibilityError(
       `No contract instance at ${contractId} on this network (wrong contractId or network?): ${summary}`,
       { destination },
