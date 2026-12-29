@@ -26,7 +26,7 @@ export interface SorobanNetworkTarget {
 export const GRYDLOCK_TESTNET: SorobanNetworkTarget = Object.freeze({
   networkPassphrase: 'Test SDF Network ; September 2015',
   rpcUrl: 'https://soroban-testnet.stellar.org',
-  contractId: 'CA42XDMAPI3QXA4XP6HEBPWD3IHZQ3YJB4MABSURASGGOVYU5QCWSC2M',
+  contractId: 'CCEW54RLKPKPGI6HAQUGAGZS6ZNVGW3CG5X74HII2Z44D7SITQFCRQPM',
 });
 
 /** Default finality policy used by {@link createSorobanOracle}. */

@@ -14,3 +14,5 @@ reports/
 *.log
 .DS_Store
 drift-report.md
+/examples/browser/bundle.js
+!docs/mainnet-readiness.md

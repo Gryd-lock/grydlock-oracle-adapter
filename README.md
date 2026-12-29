@@ -29,7 +29,7 @@ try {
 } catch (e) {
   console.log(e instanceof OracleError ? `no score: ${e.code}` : e); // never a fake 0
 }
-// → score 92 (live) from CA42XDMAPI3QXA4XP6HEBPWD3IHZQ3YJB4MABSURASGGOVYU5QCWSC2M @ ledger 5635427
+// → score 92 (live) from CCEW54RLKPKPGI6HAQUGAGZS6ZNVGW3CG5X74HII2Z44D7SITQFCRQPM
 ```
 
 This makes a real, read-only Soroban RPC `simulateTransaction` call against the reference
@@ -37,11 +37,13 @@ contract on testnet. Nothing is signed or paid for. Destinations the contract ha
 throw `UnrecognizedDestinationError`, and RPC trouble throws `OracleUnavailableError` or
 `OracleTimeoutError`. None of these failures turns into a number.
 
-**Testnet contract:** `CA42XDMAPI3QXA4XP6HEBPWD3IHZQ3YJB4MABSURASGGOVYU5QCWSC2M`
-([stellar.expert](https://stellar.expert/explorer/testnet/contract/CA42XDMAPI3QXA4XP6HEBPWD3IHZQ3YJB4MABSURASGGOVYU5QCWSC2M)),
-seeded with the 12 entries in grydlock-testkit's `scores.json`. Source, interface and deploy
+**Testnet contract:** `CCEW54RLKPKPGI6HAQUGAGZS6ZNVGW3CG5X74HII2Z44D7SITQFCRQPM`
+([stellar.expert](https://stellar.expert/explorer/testnet/contract/CCEW54RLKPKPGI6HAQUGAGZS6ZNVGW3CG5X74HII2Z44D7SITQFCRQPM)),
+seeded with the 73 entries in grydlock-testkit's `scores.json`. Source, interface and deploy
 instructions: [`contract/README.md`](contract/README.md). Deployment record:
 [`contract/deployments/testnet.json`](contract/deployments/testnet.json).
+
+Try the [Node and browser examples](examples/README.md).
 
 ## Status
 
@@ -50,10 +52,10 @@ instructions: [`contract/README.md`](contract/README.md). Deployment record:
 | `SorobanOracle` + `StellarRpcTransport` (live `@stellar/stellar-sdk` RPC client)                            | **Working on testnet.** Unit-tested against a fake RPC client, and checked nightly against the deployed contract ([`testnet-nightly.yml`](.github/workflows/testnet-nightly.yml)). |
 | Reference Soroban contract (`contract/`)                                                                    | **Deployed to testnet**, with 13 Rust unit tests. Single admin and hand-curated scores, so it is a test fixture on-chain, not a scoring system.                                    |
 | `StubOracle`                                                                                                | Working. Offline, fixture-backed, development only. Returns `0` for unknown destinations.                                                                                          |
-| Cache / timeout / circuit breaker middleware                                                                | Working. Used by grydlock-extension.                                                                                                                                               |
+| Cache / timeout / circuit breaker middleware                                                                | Working. The extension uses circuit breaking and request deadlines.                                                                                                                                               |
 | `FallbackOracle`, `RiskOracleAggregator`, `BatchRiskOracle`, `CoalescingOracle`, provenance, `RiskDecision` | **Experimental.** Exported and tested, but nothing consumes them yet, and they may change in a minor release.                                                                      |
-| Mainnet                                                                                                     | **Not supported.** No mainnet contract exists, scoring is not decentralised, and there is no multi-endpoint failover. See the open issues.                                         |
-| grydlock-extension                                                                                          | Ships its own copy of a live transport (with a different, older wire assumption). Switching it to `StellarRpcTransport` is tracked as an issue.                                    |
+| Mainnet                                                                                                     | **Not supported.** No mainnet contract exists, scoring is not decentralised, and there is no multi-endpoint failover. See the [readiness checklist](docs/mainnet-readiness.md).                                         |
+| grydlock-extension                                                                                          | Uses the adapter transport for typed account and trustline requests.                                    |
 
 ### The Problem
 
@@ -116,7 +118,7 @@ graph TB
     end
 
     subgraph Chain["Stellar Testnet"]
-        CONTRACT[grydlock-risk-oracle contract - CA42XD...SC2M]
+        CONTRACT[grydlock-risk-oracle contract - CCEW54...RQPM]
     end
 
     UI -->|getScore destination| IFACE
@@ -199,7 +201,7 @@ interface RiskOracle {
 The extension depends on this shape and nothing beneath it. Two implementations exist:
 
 - **StubOracle** — returns a score from the vendored `grydlock-testkit` fixture lookup table (falling back to a default for unrecognized destinations). Used for development and for the `grydlock-testkit` evaluation. No network.
-- **SorobanOracle** — validates a request, calls `get_score()` on the configured Soroban contract through an injectable `SorobanRpcTransport`, and defensively decodes the response against a versioned protocol schema before returning a score — see [SorobanOracle](#sorobanoracle) below. This package does not yet ship a real, network-connected `SorobanRpcTransport`, so `SorobanOracle` cannot talk to a live contract today.
+- **SorobanOracle** — validates a request, calls `get_score()` on the configured Soroban contract through an injectable `SorobanRpcTransport`, and defensively decodes the response against a versioned protocol schema before returning a score — see [SorobanOracle](#sorobanoracle) below. The shared StellarRpcTransport reads the deployed testnet registry.
 
 ### Destination validation
 
@@ -748,7 +750,7 @@ Gryd Lock is split across four repos in the `Gryd-lock` GitHub org:
 | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [`grydlock-research`](https://github.com/Gryd-lock/grydlock-research)   | Design study: threat model, system design, warning-tier thresholds, evaluation methodology. The reasoning the other three repos implement.                                 | No — design docs only                                                                                                                                                    |
 | [`grydlock-extension`](https://github.com/Gryd-lock/grydlock-extension) | Browser extension. Intercepts a wallet's signing flow (Freighter first), decodes the pending transaction, asks the oracle adapter for a score, and shows a tiered warning. | Yes — early build: Freighter intercept, XDR decode, and warning popup implemented                                                                                        |
-| **`grydlock-oracle-adapter`** _(this repo)_                             | Read-only client. Exposes `RiskOracle.getScore(destination)` to the extension; backed by `StubOracle` today, `SorobanOracle` once a live transport exists.                 | Yes — `RiskOracle` + `StubOracle` implemented and tested; `SorobanOracle` protocol + scaffolding implemented and tested against a fake transport (no live transport yet) |
+| **`grydlock-oracle-adapter`** | Shared read client for Soroban | Tested on testnet |
 | [`grydlock-testkit`](https://github.com/Gryd-lock/grydlock-testkit)     | Testnet fixtures and stub scores used to evaluate the extension + adapter together.                                                                                        | Yes — labelled destinations, stub scores, and sample XDRs implemented, with a fixture validator in CI                                                                    |
 
 ### How a signing flow moves through them
@@ -841,7 +843,7 @@ For issues and questions:
 
 **grydlock-oracle-adapter** — the one door Gryd Lock knocks on for a risk score.
 
-_Part of the Gryd Lock project. Interface defined, live oracle not yet wired._
+_Part of the Gryd Lock project. Live testnet registry with synthetic data._
 
 ## Oracle Error Types
 

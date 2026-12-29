@@ -9,10 +9,10 @@ system.** The open issues track what that would need.
 
 |             |                                                                                                                    |
 | ----------- | ------------------------------------------------------------------------------------------------------------------ |
-| Contract ID | `CA42XDMAPI3QXA4XP6HEBPWD3IHZQ3YJB4MABSURASGGOVYU5QCWSC2M`                                                         |
+| Contract ID | `CCEW54RLKPKPGI6HAQUGAGZS6ZNVGW3CG5X74HII2Z44D7SITQFCRQPM`                                                         |
 | Network     | Stellar testnet (`Test SDF Network ; September 2015`)                                                              |
 | RPC         | `https://soroban-testnet.stellar.org`                                                                              |
-| Seed data   | [grydlock-testkit `scores.json`](https://github.com/Gryd-lock/grydlock-testkit/blob/main/scores.json) (12 entries) |
+| Seed data   | [grydlock-testkit `scores.json`](https://github.com/Gryd-lock/grydlock-testkit/blob/main/scores.json) (73 entries) |
 
 Full record, including the wasm hash, admin address, and every seeded score:
 [`deployments/testnet.json`](deployments/testnet.json).
